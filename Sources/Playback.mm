@@ -17,6 +17,7 @@ static NSData *readBytes(NSFileHandle *file, NSUInteger count) {
 @property(nonatomic,copy) void (^status)(NSString *);
 @property(nonatomic,copy) BOOL (^safe)(void);
 - (void)stop;
+- (void)prepare;
 - (void)speak:(NSString *)text voice:(NSString *)voice;
 @end
 
@@ -26,9 +27,11 @@ static NSData *readBytes(NSFileHandle *file, NSUInteger count) {
     AVAudioPlayer *_player;
     NSUInteger _generation;
     NSTimer *_timeout;
+    BOOL _busy;
 }
 - (void)stop {
     ++_generation;
+    _busy = NO;
     [_timeout invalidate];
     _player.delegate = nil;
     [_player stop];
@@ -57,7 +60,13 @@ static NSData *readBytes(NSFileHandle *file, NSUInteger count) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (generation != self->_generation) return;
                 [self->_timeout invalidate];
-                if (header && !length) return [self finish:@"Ready"];
+                if (header && !length) {
+                    self->_busy = NO;
+                    self->_player.delegate = nil;
+                    self->_player = nil;
+                    self.status(@"Ready");
+                    return;
+                }
                 if (!audio) return [self finish:@"Local voice failed"];
                 if (!self.safe()) return [self finish:@"Playback stopped"];
                 self->_player = [[AVAudioPlayer alloc] initWithData:audio error:nil];
@@ -74,25 +83,40 @@ static NSData *readBytes(NSFileHandle *file, NSUInteger count) {
     [self next:[@"+\n" dataUsingEncoding:NSUTF8StringEncoding]];
 }
 - (void)speak:(NSString *)text voice:(NSString *)voice {
-    [self stop];
-    if (!text.length || !self.safe()) return;
+    if (_busy) [self stop];
+    if (!text.length || !self.safe()) return [self finish:@"Playback stopped"];
     NSMutableData *request = [[NSJSONSerialization dataWithJSONObject:@{@"text":text,@"voice":voice}
                                                     options:0 error:nil] mutableCopy];
     if (!request || request.length>1048575) return [self finish:@"Reply unavailable"];
     [request appendBytes:"\n" length:1];
+    [self prepare];
+    if (!_task) return;
+    _busy = YES;
+    self.status(@"Preparing voice…");
+    [self next:request];
+}
+- (void)prepare {
+    if (_task.running || _busy) return;
+    if (_task) [self stop];
     NSString *root = NSBundle.mainBundle.resourcePath;
     NSString *temp = [NSTemporaryDirectory().stringByResolvingSymlinksInPath stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     NSFileManager *files = NSFileManager.defaultManager;
     if (![files createDirectoryAtPath:temp withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:nil])
         return [self finish:@"Voice setup unavailable"];
-    temp = temp.stringByResolvingSymlinksInPath;
+    // Foundation can shorten /private/var to /var. Seatbelt matches the physical path.
+    char physical[PATH_MAX];
+    if (!realpath(temp.fileSystemRepresentation,physical)) {
+        [files removeItemAtPath:temp error:nil];
+        return [self finish:@"Voice setup unavailable"];
+    }
+    temp = [files stringWithFileSystemRepresentation:physical length:strlen(physical)];
     _task = [NSTask new];
     _task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/sandbox-exec"];
     _task.environment = @{@"HOME":temp,@"TMPDIR":temp,@"PATH":@"/usr/bin:/bin"};
     _task.arguments = @[@"-D",[@"SCRATCH=" stringByAppendingString:temp],@"-f",
                         [root stringByAppendingPathComponent:@"worker.sb"],
                         @"/opt/homebrew/opt/python@3.12/bin/python3.12",@"-IB",
-                        [root stringByAppendingPathComponent:@"speak.py"]];
+                        [root stringByAppendingPathComponent:@"speak.py"], @"--session"];
     NSPipe *inPipe = NSPipe.pipe, *outPipe = NSPipe.pipe;
     _input = inPipe.fileHandleForWriting;
     _output = outPipe.fileHandleForReading;
@@ -104,7 +128,5 @@ static NSData *readBytes(NSFileHandle *file, NSUInteger count) {
         [files removeItemAtPath:temp error:nil];
         return [self finish:@"Cannot launch local voice"];
     }
-    self.status(@"Preparing voice…");
-    [self next:request];
 }
 @end

@@ -37,3 +37,19 @@ else: raise AssertionError("outbound socket open")'''],check=True,env=env)
             p.stdin.flush()
         assert frames==2 and p.wait(timeout=5)==0
     assert not list(Path(scratch).rglob('*.wav'))
+
+    # Two consecutive replies must work without restarting the model.
+    with subprocess.Popen(prefix+[str(resources/'speak.py'), '--session'],env=env,
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as p:
+        for text in ('The garden gate is open.', 'The room is quiet.', 'The room is quiet.'):
+            start = time.monotonic()
+            p.stdin.write(json.dumps(dict(text=text, voice='Heart')).encode()+b'\n')
+            p.stdin.flush()
+            size = struct.unpack('>I',p.stdout.read(4))[0]
+            assert size > 44 and p.stdout.read(size)[:4] == b'RIFF'
+            print('Heart session', round(time.monotonic()-start,3), 'seconds')
+            p.stdin.write(b'+\n')
+            p.stdin.flush()
+            assert p.stdout.read(4) == bytes(4)
+        p.stdin.close()
+        assert p.wait(timeout=5) == 0

@@ -1,4 +1,4 @@
-"""One isolated process per answer. Only framed WAV chunks go to stdout."""
+"""Sandboxed local speech worker. Only framed WAV chunks go to stdout."""
 import io
 from itertools import groupby
 import json
@@ -43,7 +43,17 @@ def render():
     import numpy as np
     root = Path(__file__).resolve().parent
     model = Kokoro(str(root / "kokoro.onnx"), str(root / "voices.bin"))
-    message = json.loads(sys.stdin.buffer.readline(1048577))
+    session = "--session" in sys.argv
+    while True:
+        line = sys.stdin.buffer.readline(1048577)
+        if not line or len(line) > 1048576:
+            return
+        if not respond(model, np, json.loads(line)) or not session:
+            return
+        del line
+
+
+def respond(model, np, message):
     voice, language = VOICES[message["voice"]]
     for phrase in chunks(spoken(message["text"])):
         if not any(c.isalnum() for c in phrase):
@@ -61,6 +71,7 @@ def render():
             return
     sys.stdout.buffer.write(bytes(4))
     sys.stdout.buffer.flush()
+    return True
 
 
 if __name__ == "__main__":
