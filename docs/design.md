@@ -1,3 +1,5 @@
+> Historical proposal for the Accessibility prototype. The current [overlay reader](../README.md) uses ScreenCaptureKit and requires screen recording permission.
+
 # Skyvoice · Design 1
 
 A separate Mac menu bar app reads Skydive’s new replies aloud. It works with typed or spoken requests, independently of Skywake. The existing helper, login settings and microphone permissions stay untouched.
